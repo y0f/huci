@@ -152,7 +152,7 @@ export class Huci {
   }
 
   constructor(gl, meta, weights, tokenizer) {
-    Object.assign(this, { gl, tokenizer, config: meta.config, check: meta.check, system: meta.system, position: 0, layer: -10 });
+    Object.assign(this, { gl, tokenizer, config: meta.config, check: meta.check, system: meta.system, position: 0, layer: -10, budget: 18, left: 0, frame: 0, calm: 16 });
     const { dim, heads, kvHeads, hidden, ctx, vocab, layers } = this.config;
     const head = dim / heads;
     // Sizes in texels (four values each).
@@ -254,16 +254,17 @@ export class Huci {
   }
 
   /**
-   * Checks the tokenizer and the shaders against values computed at export.
+   * Checks the tokenizer and the shaders against values computed at export, without holding up the page.
    * Returns { tokenizer, difference, same, passed }: whether the sample encodings match,
    * the largest error in the eight highest scores, whether the top token is the same,
    * and whether all of that is within tolerance.
    */
-  selfTest() {
+  async selfTest() {
     const tokenizer = this.tokenizer.samples.every(s => String(this.tokenizer.encode(s.text)) === String(s.ids));
     this.reset();
     let scores;
-    this.check.ids.forEach((id, i) => { scores = this.step(id, i === this.check.ids.length - 1); });
+    this.frame = 0;
+    for (const [i, id] of this.check.ids.entries()) scores = await this.pace(id, i === this.check.ids.length - 1);
     this.reset();
     const difference = Math.max(...this.check.top.map((id, i) => Math.abs(scores[id] - this.check.values[i])));
     let best = 0;
@@ -284,6 +285,28 @@ export class Huci {
     const seconds = (performance.now() - start) / 1000;
     this.reset();
     return count / seconds;
+  }
+
+  /**
+   * The same, over as many frames as it takes: as many layers a frame as the frame rate allows.
+   * `calm` is what a frame takes while the model rests, in milliseconds. Where that is long
+   * already the model may take its share on top, or it would never get a turn.
+   */
+  async pace(token, read = true) {
+    const walk = this.walk(token, read);
+    for (;;) {
+      if (this.left <= 0) {
+        const now = await new Promise(requestAnimationFrame), took = now - this.frame;
+        const slow = took > Math.max(24, this.calm * 2);
+        // The first frame after a rest says nothing about the model.
+        if (this.frame) this.budget = Math.min(90, Math.max(4, slow ? this.budget * 0.85 : this.budget + 1));
+        this.frame = now;
+        this.left = Math.floor(this.budget);
+      }
+      const { done, value } = walk.next();
+      if (done) return value;
+      this.left--;
+    }
   }
 
   /** Takes the context back from whatever else is drawn with it. */
@@ -405,7 +428,7 @@ export class Tokenizer {
 /** A conversation: keeps the history and drops the oldest turns when the context fills. */
 export class Chat {
   constructor(huci, { temperature = 0.3, maxTokens = 60 } = {}) {
-    Object.assign(this, { huci, temperature, maxTokens, turns: [], budget: 18, left: 0, frame: 0 });
+    Object.assign(this, { huci, temperature, maxTokens, turns: [] });
   }
 
   /** Feeds a user line and yields the reply token by token. */
@@ -416,6 +439,7 @@ export class Chat {
     const open = [IM_START, ...encode("assistant\n")];
     const fresh = [...turn("user", text), ...open];
     let scores;
+    huci.frame = 0;
     if (this.turns.length === 0 || huci.room < fresh.length + this.maxTokens + 2) {
       // Start over with as much recent history as fits.
       let ids;
@@ -436,35 +460,18 @@ export class Chat {
       const piece = decoder.decode(huci.tokenizer.bytes(token), { stream: true });
       answer += piece;
       yield piece;
-      scores = await this.#step(token);
+      scores = await huci.pace(token);
     }
-    for (const id of [IM_END, ...encode("\n")]) await this.#step(id, false);
+    for (const id of [IM_END, ...encode("\n")]) await huci.pace(id, false);
     this.turns.push(answer.trim());
   }
 
   async #feed(ids) {
     let scores;
     for (let i = 0; i < ids.length; i++) {
-      scores = await this.#step(ids[i], i === ids.length - 1);
+      scores = await this.huci.pace(ids[i], i === ids.length - 1);
     }
     return scores;
-  }
-
-  /** Feeds a token over as many frames as it takes: as many layers a frame as the frame rate allows. */
-  async #step(token, read = true) {
-    const walk = this.huci.walk(token, read);
-    for (;;) {
-      if (this.left <= 0) {
-        const now = await new Promise(requestAnimationFrame), took = now - this.frame;
-        this.frame = now;
-        // A long gap is a pause between two lines, not a slow frame.
-        if (took < 500) this.budget = Math.min(90, Math.max(10, took > 24 ? this.budget * 0.85 : this.budget + 1));
-        this.left = Math.floor(this.budget);
-      }
-      const { done, value } = walk.next();
-      if (done) return value;
-      this.left--;
-    }
   }
 
   /** Samples from the softmax at this temperature, over the whole vocabulary (the

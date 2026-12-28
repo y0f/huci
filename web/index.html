@@ -66,7 +66,16 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 let walking = false; // the world is there, not only its picture
 let busy = false;
+let huci, calm = 16, drawn = 0; // what a frame of the world alone takes, in milliseconds
 let quiet = Infinity; // when the balloons go away
+
+function frame() {
+  const now = performance.now(), took = now - drawn;
+  drawn = now;
+  if (!busy && took < 500) calm += (took - calm) * 0.2;
+  if (huci) huci.calm = calm;
+  letter();
+}
 
 /** The cat's head in the window: in the world, or in the picture that stands in for it. */
 function head() {
@@ -151,7 +160,7 @@ addEventListener("keydown", event => {
 
 say("Waking up...");
 const entered = world.gl
-  ? world.enter({ frame: letter, poke: () => text.focus(), busy: () => busy }).then(() => {
+  ? world.enter({ frame, poke: () => text.focus(), busy: () => busy }).then(() => {
       walking = true;
       canvas.classList.add("here");
       hint.textContent = world.touch ? "Left thumb walks, right thumb looks" : "WASD to walk, drag to look, Enter to talk";
@@ -171,8 +180,10 @@ try {
   const loading = Huci.load(canvas, new URLSearchParams(location.search).get("model") ?? undefined, (got, total) => say(`Waking up... ${Math.round(got / 1e6)} of ${Math.round(total / 1e6)} MB`));
   loading.catch(() => {});
   await entered;
-  const huci = await loading;
-  const test = huci.selfTest();
+  huci = await loading;
+  busy = true;
+  const test = await huci.selfTest();
+  busy = false;
   window.huciCheck = test;
   window.huci = huci;
   if (!test.passed) console.warn("The model does not match its reference.", test);
