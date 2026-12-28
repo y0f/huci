@@ -1,209 +1,195 @@
-# Huci
+<h1 align="center">Huci</h1>
 
-A talking cat for VRChat worlds. Its language model, 134.5M parameters, runs entirely in
-fragment shaders on each visitor's graphics card, with no server.
+<p align="center">
+  A dumb talking cat for VRChat and the browser.<br>
+  Its brain is a 135M-parameter language model running in fragment shaders on your GPU.
+</p>
 
-![Huci answers a question; the sheets on the line behind Huci show the cache of each layer](docs/huci.webp)
+<p align="center">
+  <a href="https://hu.ci"><b>Talk to Huci</b></a> ·
+  <a href="https://huggingface.co/y0f/huci">Model</a> ·
+  <a href="https://huggingface.co/datasets/y0f/huci-conversations">Conversations</a>
+</p>
 
-[Try it in a browser](https://hu.ci). In VRChat it runs on PC, in a headset or on a screen.
+<p align="center">
+  <img src="docs/huci.webp" width="960" alt="Huci, a black cat on a stone, answers a question in a speech balloon. Behind it hang thirty sheets of paper, one for each layer of the model.">
+</p>
 
-| | |
+You type something and Huci answers, usually in one short sentence, often wrong. The model
+runs on your own GPU, so there is no server behind it.
+
+The 30 sheets on the washing line are the 30 layers of the model. Each sheet shows the
+attention cache of its layer, and inverts while that layer is being computed.
+
+## How it works
+
+1. Your text is split into tokens (words or pieces of words).
+2. Each token becomes a row of 576 numbers, which goes through 30 layers.
+3. The result is turned into a score for each of the 49,152 tokens, and one is picked.
+4. The picked token goes back in at step 2, until the model picks the end token.
+
+Steps 2 and 3 run in fragment shaders. Weights and activations are stored in textures, four
+numbers per texel, and each matrix product is one draw into another texture. A layer takes six
+draws:
+
+<p align="center">
+  <img src="docs/layer.png" width="960" alt="The output of the six passes of one layer as black and white dithered pictures: query, key and value; scores; mix; out plus residual; gate times up; down plus residual.">
+</p>
+
+<p align="center"><sub>Real output of layer 12 for "what do you do all day?", one row per token (nine in the scores, one per head). Scores are shown after the softmax.</sub></p>
+
+| Pass | What it computes |
 |---|---|
-| Model | SmolLM2-135M-Instruct, fine-tuned: 30 layers, width 576, 9 query heads sharing 3 key/value heads |
-| Weights | float16 in textures, 269 MB; activations in float32 |
-| Passes per token | 183 in WebGL2, 185 in Unity (181 for a prompt token, whose scores are not needed) |
-| Against PyTorch | the eight highest logits less than 0.0001 from a reference computed from the exported tensors (one 42-token prompt); that reference is within 0.016 of the original model, same top token |
-| Speed | about 100 tokens a second in Chrome on a desktop GPU, readback included (`huci.benchmark()`) |
+| 1. Query, key, value | One matrix product, written into the layer's cache |
+| 2. Scores | Attention scores against all earlier tokens, with rotary positions |
+| 3. Mix | Softmax, then the weighted sum of the values |
+| 4. Out | Output projection, plus the residual |
+| 5. Gate × up | First half of the SwiGLU feed-forward |
+| 6. Down | Second half, plus the residual |
+
+The RMS norms are computed inside passes 1 and 5, and their gains are merged into the weights at
+export.
 
 ## Why fragment shaders
 
-A VRChat world is a closed box. Every visitor's client downloads the world and runs it
-itself: its scripts in Udon, a sandboxed virtual machine, and its shaders on the graphics
-card. A world cannot bring native code, it has no compute shaders, and its only way out
-is loading a string, a picture or a video from a URL written into it in advance, one
-request every five seconds.
+VRChat worlds can't use native code or compute shaders. They can draw a material into a render
+texture from a script, so that is what Huci uses. The browser version does the same in WebGL2.
 
-What a world does have is materials, render textures and a script that may draw one into
-the other. So the weights are textures, a matrix product is a rectangle drawn into a
-float texture, and the model runs on the visitors' own graphics cards with nothing to
-host. The same passes run in WebGL2, which the page uses as a preview.
+## Speed
 
-## What happens when you ask
+One token is only a few hundred fragments per pass, so the GPU mostly waits for texture reads.
+The browser version handles that like this:
 
-1. Your line is cut into tokens by a byte-pair tokenizer in the script: JavaScript in the
-   page, Udon in the world.
-2. Each token is one walk through the model, and the walk is nothing but drawing: every
-   pass is a rectangle drawn into a float texture, and its fragment shader reads the
-   textures before it and writes numbers where a picture would write colours.
-3. The first pass looks the token up in the embedding table. Then 30 layers, six passes
-   each, turn that vector over, each layer reading what earlier tokens left in its cache.
-4. The last passes score all 49,152 possible next tokens and pick one.
-5. The picked token goes back in at step 2, and its letters are inked into the balloon.
-   The reply ends when the model picks the end token.
+- Prompts are fed in batches of up to 64 tokens, one row each.
+- Loops are unrolled eight times.
+- The next token is picked on the GPU, so only one pixel is read back.
+- The number of layers per frame adapts to the frame rate.
 
-## How the model is drawn
+| Model | Weights | Tokens a second | 42-token prompt |
+|---|---|---|---|
+| **SmolLM2 135M (Huci)** | 269 MB | 135 | 8 ms |
+| SmolLM2 360M | 724 MB | 78 | 11 ms |
+| SmolLM2 1.7B | 3.4 GB | 41 | 31 ms |
 
-- **Four values a texel.** A vector of n values is a texture n/4 wide. A weight matrix
-  `[out, in]` is in/4 wide and `out` high, so a fragment of the output dots one row of
-  texels with the input.
-- **Six passes a layer:** query, key and value as one matrix product; attention scores;
-  the attention mix; the output projection with its residual; the SwiGLU feed-forward;
-  the projection back down with its residual. The per-layer RMS norms have no pass of
-  their own: the sum of squares is taken in the loop that already reads the input, and
-  their gains are folded into the weights at export.
-- **The cache is a texture.** A new token must attend to every earlier one, so each layer
-  keeps query, key and value for every position, a row per position, and a pass writes
-  only its own row. The number of passes a token is constant; only the two attention
-  passes read more as the conversation grows.
-- **Rotary positions without stored rotations.** The scores pass rotates by the distance
-  between the two positions, so queries and keys are stored as they are.
-- **Tied embedding and output head.** The table is taller than a texture may be, so its
-  rows sit side by side; the same texture scores all 49,152 next tokens in one pass.
-- **In the world, sampling stays on the GPU.** A pass takes the Gumbel-max of the scores,
-  which samples at a temperature without a softmax or a running sum, and the next embed
-  pass reads the result without waiting for a readback. The script learns the picked
-  tokens a few frames later from an asynchronous readback; that is also how it finds the
-  end of the reply, and the passes run past the end are undone. The browser reads the
-  scores back every token and samples in JavaScript.
+<sub>Chrome on an RTX 5080, without drawing the world. The 360M and 1.7B models are not fine-tuned.</sub>
 
-## The world
+The VRChat version also picks tokens on the GPU, but feeds prompts one token at a time.
 
-- **One cat for the room.** Anyone can ask. The asker's client owns the exchange: its
-  GPU picks the tokens, and the question, the answer and the token ids are synced to the
-  others, whose clients feed the same tokens through their own copy of the model. So
-  every client follows the exchange, and the next question can come from anyone. After a
-  reply the cat rests a few seconds.
-- **The sheets** on the line each print a coarse sample of one layer's cache as halftone.
-  A sheet turns to its negative while its layer is computed.
-- **The balloons** are two shaders: an outline from a distance field, and lettering as
-  quads that read their place and glyph from a small texture the script fills. They face
-  the point between the viewer's eyes and hold their size in the eye from about one metre
-  to eight.
-- The script spends between 30 and 400 passes a frame, as the frame rate allows.
+## In the browser
 
-`world/` is a Unity 2022.3.22 project with VRChat SDK 3.10.7. The scene is built from
-code on top of [manga-world](https://github.com/y0f/manga-world), whose meadow, sky and
-ink shaders it includes.
+<p align="center">
+  <img src="docs/walk.webp" width="960" alt="Three pictures of the browser version: Huci answers by day, the sheets seen from close by, and Huci at night.">
+</p>
+
+Walk with WASD and drag to look around, or use two thumbs on a phone. Press Enter to type. What
+you type is not sent anywhere.
+
+To run it yourself:
 
 ```sh
-python train/fetch.py                 # the weights, into web/model
-cd world && vrc-get resolve           # the VRChat SDK
+python -m http.server 8000 --directory web
 ```
 
-Open the project in Unity and run **Huci > Build world**. It makes the weight textures,
-a material for every pass and the scene `Assets/MangaWorld/MangaWorld.unity`. Upload from
-**VRChat SDK > Show Control Panel > Builder** as any world. It is for PC, in a headset or
-on a screen; not standalone headsets.
+[`web/huci.js`](web/huci.js) runs the model and has no dependencies.
+[`web/world.js`](web/world.js) draws the world. The weights are loaded from
+[Hugging Face](https://huggingface.co/y0f/huci/tree/main/shader), or from `web/model` if that exists.
 
-## In a browser
+## In VRChat
+
+Everyone in the room shares one cat, and anyone can talk to it. The GPU of whoever asked picks the
+tokens. The other players receive those tokens and run them through their own copy of the
+model, so all copies have the same conversation. PC only, desktop or VR.
+
+`world/` is a Unity 2022.3.22 project with VRChat SDK 3.10.7, built from code on top of
+[manga-world](https://github.com/y0f/manga-world).
 
 ```sh
-python -m http.server --directory web 8000
+python train/fetch.py          # the weights, into web/model
+cd world && vrc-get resolve    # the VRChat SDK
 ```
 
-[`web/huci.js`](web/huci.js) is the whole runtime: the passes, the tokenizer and a chat
-loop, with no dependencies. The weights are fetched from
-[Hugging Face](https://huggingface.co/y0f/huci/tree/main/shader) unless `web/model` exists.
+Open the project in Unity, run **Huci > Build world**, and upload it like any other world.
 
-The page is the same meadow, to walk around in: WASD and drag, or two thumbs. The world is
-drawn in the WebGL context the model runs in ([`web/world.js`](web/world.js)), so the sheets
-read the model's own caches there too. While a reply is computed, the page spends as many
-layers a frame as the frame rate allows. `web/world.gz` holds the meshes; **Manga World >
-Export web preview** in Unity writes a new one to `world/docs`, a folder you make first.
+## Train another character
 
-## Verify
-
-- The reference is a plain PyTorch function over the exported tensors
-  ([`train/export.py`](train/export.py), `reference`), so the check covers the shader
-  arithmetic alone.
-- Browser: the page runs the reference prompt on load and compares the eight highest
-  logits and the tokenizer's sample encodings (`window.huciCheck`). It passes below 0.01.
-- Unity: `Unity -batchmode -quit -projectPath world -executeMethod HuciBuilder.BuildWorldAndTest -logFile -`
-  prints `HUCI SELFTEST` (the same comparison for the HLSL passes), `HUCI TOKENIZER` and
-  `HUCI CHAT`. The last two drive the script's C# in the editor with a synchronous
-  readback. With `HUCI_FILM` set it also renders the frames of the clip above; for
-  that the question is asked again until a reply is short and repeats nothing.
-
-## Model and data
-
-[SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) with
-every weight fine-tuned on short conversations that follow one character sheet
-([`data/PERSONA.md`](data/PERSONA.md)); of up to four epochs, the one with the lowest
-held-out loss is kept. The 7,500 conversations are synthetic: a language model wrote
-them, theme by theme ([how](data/WRITERS.md)). 6,409 pass the filters in
-[`data/build.py`](data/build.py), 250 of those are held out, and the rest are trained on as
-written, most of them a second time with the visitor's lines typed differently: capitals,
-dropped apostrophes, slips.
-
-[`train/eval.py`](train/eval.py) asks the PyTorch model a fixed list of prompts at
-temperature 0.3, one seeded run:
-
-| | |
-|---|---|
-| Says its name when asked | 22 of 25 |
-| Uses something said earlier in the chat | 9 of 12 |
-| Ends the reply within 60 tokens | 40 of 40 |
-| Reply of at most 110 characters | 40 of 40 |
-| Speaks in the first person | 38 of 40 |
-
-Model: [y0f/huci](https://huggingface.co/y0f/huci). Data:
-[y0f/huci-conversations](https://huggingface.co/datasets/y0f/huci-conversations). To
-train another character, replace the sheet and the conversations:
+Huci is [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct),
+fine-tuned on short conversations that follow one [character sheet](data/PERSONA.md). There are
+7,500 of them, nearly all written by a language model ([how](data/WRITERS.md)). Filters keep
+6,409, and 250 of those are held out. Replace the sheet and the conversations, then:
 
 ```sh
 pip install torch transformers
-python data/build.py        # filter the conversations, write the training set
-python train/tune.py        # full fine-tune; needs a CUDA GPU
-python train/export.py      # weights, tokenizer and reference values, into web/model
+python data/build.py      # filter the conversations
+python train/tune.py      # fine-tune, needs a CUDA GPU
+python train/export.py    # write the textures' contents to web/model
 ```
 
-## Another model, and how big the cat can be
+[`train/eval.py`](train/eval.py) asks the result a fixed list of questions:
 
-Nothing in the runtimes is tied to this model. The exporter reads every size from the
-model's config (the context is set to 512 tokens) and the shaders take them as numbers, so any decoder of the same family
-fits: RMS norms, rotary positions, SwiGLU, grouped-query attention, tied embeddings.
+| Check | Passed |
+|---|---|
+| Says its name when asked | 22 of 25 |
+| Uses something said earlier | 9 of 12 |
+| Ends its reply within 60 tokens | 40 of 40 |
+| Stays within 110 characters | 40 of 40 |
+| Speaks in the first person | 38 of 40 |
+
+<details>
+<summary><b>Use another model</b></summary>
+<br>
+
+The exporter reads every size from the model's config, so other decoders of this family fit:
+RMS norms, rotary positions, SwiGLU, grouped-query attention, tied embeddings.
 
 ```sh
 python train/export.py HuggingFaceTB/SmolLM2-360M-Instruct
 ```
 
-The two larger models of the family, as published and without the fine-tune, in the same
-shaders:
+To give a larger model the character, name it as the base: `python train/tune.py 4 <base>`.
 
-| | 135M (Huci) | 360M | 1.7B |
-|---|---|---|---|
-| Weights, float16 | 269 MB | 724 MB | 3.4 GB |
-| Largest error against its reference | below 0.0001 | below 0.0001 | below 0.0001 |
-| Tokens a second in Chrome | about 100 | about 62 | about 26 |
+In VRChat the size of the world is the limit. Weights hardly compress: with Huci the world is
+234 MB, and VRChat [advises](https://creators.vrchat.com/worlds/submitting-a-world-to-be-made-public/)
+to stay under 200 MB. The weights also have to fit in the video memory of every visitor, next
+to the world and the avatars.
 
-The 135M and 360M models were checked in WebGL2 and in Unity, the 1.7B model in WebGL2.
+</details>
 
-The shaders are not what limits the cat: the largest texture of the 1.7B model is 8,192
-by 3,072 texels, inside what a graphics card allows. Two other things set the size:
+<details>
+<summary><b>Check that the shaders are right</b></summary>
+<br>
 
-- **The world file.** Weights barely compress, so a world is about as large as its
-  model: 234 MB with Huci. VRChat asks for public worlds under 200 MB, and creators
-  report uploads failing above roughly 1.15 GB.
-- **Video memory.** The weights live on the card of every visitor, beside the world and
-  the avatars.
+The export contains reference scores, computed by a plain PyTorch function over the exported
+weights. For a 42-token prompt, the eight highest scores from the shaders are less than 0.0001
+away from it, in WebGL2 and in Unity. Rounding the weights to 16 bits moves the scores by at
+most 0.02 from the original model, with the same top token.
 
-The character comes from the fine-tune: `python train/tune.py 4 <base>` starts from
-another base.
+- **Browser:** the page checks itself on load. See `window.huciCheck` in the console, and
+  `huci.benchmark()` for the speed.
+- **Unity:** `Unity -batchmode -quit -projectPath world -executeMethod HuciBuilder.BuildWorldAndTest -logFile -`
+  prints `HUCI SELFTEST`, `HUCI TOKENIZER` and `HUCI CHAT`.
 
-## Limitations
+</details>
 
-- Huci is a 135M model: one or two sentences, often wrong on facts, sometimes nonsense.
-- English, printable ASCII, 80 characters a line, 60 tokens a reply. The context is 512
-  tokens; the browser drops the oldest turns when it fills, the world starts over.
-- Its first word waits for the system line and the question, at 181 passes a token.
-- Every generated token reads all the weights once; weights of 8 bits would halve that
-  and the world file, and are not built.
+<details>
+<summary><b>Export the meadow for the browser again</b></summary>
+<br>
+
+`web/world.gz` holds the meshes of the Unity scene. After a change to the scene, make the folder
+`world/docs` and run **Manga World > Export web preview**. Then move `world/docs/world.gz` to `web`.
+
+</details>
+
+## Limits
+
+- Huci is a very small model: often wrong on facts, sometimes nonsense.
+- English only, 80 characters a line, 60 tokens a reply.
+- It remembers 512 tokens. After that the browser drops the oldest lines, and VRChat starts over.
+- The browser version needs WebGL2 with float textures and about 350 MB of video memory.
 
 ## Credits
 
-- [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) by Hugging Face is
-  the base model.
-- [Linux in a pixel shader](https://blog.pimaker.at/texts/rvc1/) by pimaker (2021) and
-  SCRN's [translation transformer](https://github.com/SCRN-VRC/Language-Translation-with-Fragment-Shaders)
-  (2022) showed how much a world's fragment shaders can compute.
-- Lettering: Comic Neue in the balloons, Zen Maru Gothic on the board.
+- [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) by Hugging Face, the base model.
+- [Linux in a pixel shader](https://blog.pimaker.at/texts/rvc1/) by pimaker and the
+  [translation transformer](https://github.com/SCRN-VRC/Language-Translation-with-Fragment-Shaders)
+  by SCRN, which showed how much the fragment shaders of a world can compute.
+- Lettering: Comic Neue and Zen Maru Gothic.
