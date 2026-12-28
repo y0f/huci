@@ -159,7 +159,7 @@ python train/tune.py        # full fine-tune; needs a CUDA GPU
 python train/export.py      # weights, tokenizer and reference values, into web/model
 ```
 
-## Another model
+## Another model, and how big the cat can be
 
 Nothing in the runtimes is tied to this model. The exporter reads every size from the
 model's config and the shaders take them as numbers, so any decoder of the same family
@@ -169,17 +169,31 @@ fits: RMS norms, rotary positions, SwiGLU, grouped-query attention, tied embeddi
 python train/export.py HuggingFaceTB/SmolLM2-360M-Instruct
 ```
 
-That model, as published and without the fine-tune, in the same shaders:
+The two larger models of the family, as published and without the fine-tune, in the same
+shaders:
 
-| | 135M (Huci) | 360M |
-|---|---|---|
-| Weights | 269 MB | 724 MB |
-| Largest error against its reference, WebGL2 and Unity | 0.00005 | 0.00007 |
-| Tokens a second in Chrome | about 100 | about 62 |
+| | 135M (Huci) | 360M | 1.7B |
+|---|---|---|---|
+| Weights, float16 | 269 MB | 724 MB | 3.4 GB |
+| Largest error against its reference | 0.00005 | 0.00007 | 0.00004 |
+| Tokens a second in Chrome | about 100 | about 62 | about 26 |
+| Asked for the capital of France | not reliable | Paris | Paris |
 
-The cost follows the weights, since a token reads all of them once. A larger model makes
-a slower cat that knows more; the character comes from the fine-tune, and
-`python train/tune.py 4 <base>` starts from another base.
+The 135M and 360M models were checked in WebGL2 and in Unity, the 1.7B model in WebGL2.
+
+The shaders are not what limits the cat. The largest matrix of the 1.7B model is a
+texture of 512 by 8,192 texels, well inside what a graphics card allows, and the cost
+grows slower than the weights. Two other things set the size:
+
+- **The world file.** Weights do not compress, so a world is about as large as its
+  model: 234 MB with Huci. VRChat asks for public worlds under 200 MB, and uploads are
+  reported to fail above roughly 1.15 GB. That leaves room for a model of about half a
+  billion parameters at float16, and twice that at 8 bits.
+- **Video memory.** The weights live on the card of every visitor, beside the world and
+  the avatars.
+
+A larger model makes a slower cat that knows more. The character comes from the
+fine-tune: `python train/tune.py 4 <base>` starts from another base.
 
 ## Limitations
 

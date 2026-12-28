@@ -131,7 +131,9 @@ export class Huci {
     const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: false });
     if (!gl) throw new Error("This browser has no WebGL 2.");
     if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("This GPU cannot render to float textures.");
-    base ??= (await fetch("model/model.json", { method: "HEAD" }).then(r => r.ok, () => false)) ? "model/" : HOSTED;
+    // A copy beside the page is looked for only when the page is served from this machine.
+    const here = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    base ??= here && (await fetch("model/model.json", { method: "HEAD" }).then(r => r.ok, () => false)) ? "model/" : HOSTED;
     const [meta, pieces] = await Promise.all(["model.json", "tokenizer.json"].map(f => fetch(base + f).then(r => r.json())));
     const bytes = new Uint8Array(meta.bytes);
     let received = 0;
