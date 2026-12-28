@@ -177,7 +177,6 @@ shaders:
 | Weights, float16 | 269 MB | 724 MB | 3.4 GB |
 | Largest error against its reference | 0.00005 | 0.00007 | 0.00004 |
 | Tokens a second in Chrome | about 100 | about 62 | about 26 |
-| Asked for the capital of France | not reliable | Paris | Paris |
 
 The 135M and 360M models were checked in WebGL2 and in Unity, the 1.7B model in WebGL2.
 
