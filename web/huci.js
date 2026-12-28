@@ -1,0 +1,437 @@
+// SmolLM2-135M evaluated entirely in fragment shaders (WebGL 2).
+//
+// Every number of the forward pass is computed by a fragment shader that renders into a
+// float texture. JavaScript orders the passes, runs the tokenizer, and reads back one
+// texture of scores to sample the next token. No compute shaders, no WebGPU, no server.
+//
+// Layout. Textures hold four values per texel. A vector of n values is a texture n/4
+// wide and one high. A weight matrix [out, in] is a texture in/4 wide and `out` high,
+// stored as 16-bit floats, so one texel of a row dots with one texel of the input.
+//
+// A layer is six passes:
+//   qkv     x -> [query | key | value], with the RMS norm of x computed in the same
+//           loop, written to this position's row of the layer's store
+//   scores  query . key for every earlier position; the rotary position encoding is
+//           applied here, as a rotation by the distance between the two positions
+//   mix     softmax of the scores, then the weighted sum of the stored values
+//   out     output projection, plus the residual
+//   gated   silu(gate n) * (up n), with the norm computed in the same loop
+//   down    back to the model width, plus the residual
+// The store keeps keys and values for every position so far, so a new token costs one
+// walk through the model; only the two attention passes read more as the chat grows.
+
+const IM_START = 1, IM_END = 2;
+
+// Where the exported model is fetched from when there is no local copy in web/model.
+const HOSTED = "https://huggingface.co/y0f/huci/resolve/main/shader/";
+
+const VERTEX = `#version 300 es
+in vec2 corner;
+void main() { gl_Position = vec4(corner, 0.0, 1.0); }`;
+
+const HEAD = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+out vec4 result;
+vec4 at(sampler2D t, int x, int y) { return texelFetch(t, ivec2(x, y), 0); }
+`;
+
+const FRAGMENT = {
+  // The embedding row of a token. The table holds several rows side by side.
+  embed: `uniform sampler2D tok; uniform int token, perRow, width;
+void main() {
+  result = at(tok, (token % perRow) * width + int(gl_FragCoord.x), token / perRow);
+}`,
+  // y = W x for four rows per pixel. norm 1: x is RMS-normalised first (the gain is
+  // already in W). mode 1: a residual is added. A row of the store is written by
+  // drawing with a viewport one row high.
+  linear: `uniform sampler2D w, x, add; uniform int n, norm, mode;
+void main() {
+  int o = int(gl_FragCoord.x), r = 4 * o;
+  vec4 sum = vec4(0.0);
+  float squares = 0.0;
+  for (int j = 0; j < n; j++) {
+    vec4 v = at(x, j, 0);
+    squares += dot(v, v);
+    sum += vec4(dot(at(w, j, r), v), dot(at(w, j, r + 1), v), dot(at(w, j, r + 2), v), dot(at(w, j, r + 3), v));
+  }
+  if (norm == 1) sum *= inversesqrt(squares / float(4 * n) + 1e-5);
+  if (mode == 1) sum += at(add, o, 0);
+  result = sum;
+}`,
+  // silu(gate n) * (up n), where n is x RMS-normalised (gains already in the weights)
+  gated: `uniform sampler2D gate, up, x; uniform int n;
+void main() {
+  int r = 4 * int(gl_FragCoord.x);
+  vec4 a = vec4(0.0), b = vec4(0.0);
+  float squares = 0.0;
+  for (int j = 0; j < n; j++) {
+    vec4 v = at(x, j, 0);
+    squares += dot(v, v);
+    a += vec4(dot(at(gate, j, r), v), dot(at(gate, j, r + 1), v), dot(at(gate, j, r + 2), v), dot(at(gate, j, r + 3), v));
+    b += vec4(dot(at(up, j, r), v), dot(at(up, j, r + 1), v), dot(at(up, j, r + 2), v), dot(at(up, j, r + 3), v));
+  }
+  float scale = inversesqrt(squares / float(4 * n) + 1e-5);
+  a *= scale;
+  result = a / (1.0 + exp(-a)) * (b * scale);
+}`,
+  // Attention scores: one pixel per (earlier position t, head). Query and key are
+  // stored unrotated; rotating both by their positions equals rotating the pair
+  // (first half, second half) of the key by the distance t - position.
+  scores: `uniform sampler2D store; uniform int position, half4, group, keys; uniform float theta, scale;
+void main() {
+  int t = int(gl_FragCoord.x), h = int(gl_FragCoord.y), q = h * 2 * half4, k = keys + (h / group) * 2 * half4;
+  float distance = float(t - position), pairs = float(4 * half4), s = 0.0;
+  for (int i = 0; i < half4; i++) {
+    vec4 qa = at(store, q + i, position), qb = at(store, q + half4 + i, position);
+    vec4 ka = at(store, k + i, t), kb = at(store, k + half4 + i, t);
+    vec4 angle = distance * pow(vec4(theta), -(float(4 * i) + vec4(0.0, 1.0, 2.0, 3.0)) / pairs);
+    s += dot(qa * ka + qb * kb, cos(angle)) + dot(qb * ka - qa * kb, sin(angle));
+  }
+  result = vec4(s * scale);
+}`,
+  // softmax over the scores of one head, then the weighted sum of the stored values
+  mix: `uniform sampler2D s, store; uniform int head4, group, values, count;
+void main() {
+  int i = int(gl_FragCoord.x), h = i / head4, v = values + (h / group) * head4 + i % head4;
+  float top = -1e30;
+  for (int t = 0; t < count; t++) top = max(top, at(s, t, h).r);
+  float total = 0.0;
+  vec4 sum = vec4(0.0);
+  for (int t = 0; t < count; t++) {
+    float e = exp(at(s, t, h).r - top);
+    total += e;
+    sum += e * at(store, v, t);
+  }
+  result = sum / total;
+}`,
+  // the final RMS norm, with its gain
+  norm: `uniform sampler2D x, g; uniform int n;
+void main() {
+  float squares = 0.0;
+  for (int j = 0; j < n; j++) { vec4 v = at(x, j, 0); squares += dot(v, v); }
+  int i = int(gl_FragCoord.x);
+  result = at(x, i, 0) * inversesqrt(squares / float(4 * n) + 1e-5) * at(g, i, 0);
+}`,
+  // A score for every token: the embedding table times x, one pixel per token.
+  logits: `uniform sampler2D tok, x; uniform int perRow, width, across;
+void main() {
+  int v = int(gl_FragCoord.y) * across + int(gl_FragCoord.x), col = (v % perRow) * width, r = v / perRow;
+  float s = 0.0;
+  for (int j = 0; j < width; j++) s += dot(at(tok, col + j, r), at(x, j, 0));
+  result = vec4(s);
+}`,
+};
+
+const LOGITS_WIDTH = 256;
+
+export class Huci {
+  /** Downloads the model and builds the shader pipeline. `base` defaults to web/model, then to the hosted copy. */
+  static async load(canvas, base, onProgress = () => {}) {
+    const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: false });
+    if (!gl) throw new Error("This browser has no WebGL 2.");
+    if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("This GPU cannot render to float textures.");
+    base ??= (await fetch("model/model.json", { method: "HEAD" }).then(r => r.ok, () => false)) ? "model/" : HOSTED;
+    const [meta, pieces] = await Promise.all(["model.json", "tokenizer.json"].map(f => fetch(base + f).then(r => r.json())));
+    const bytes = new Uint8Array(meta.bytes);
+    let received = 0;
+    for (const part of meta.parts) {
+      const reader = (await fetch(base + part)).body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, received);
+        received += value.length;
+        onProgress(received, meta.bytes);
+      }
+    }
+    if (received !== meta.bytes) throw new Error("The model download is incomplete.");
+    return new Huci(gl, meta, new Uint16Array(bytes.buffer), new Tokenizer(pieces));
+  }
+
+  constructor(gl, meta, weights, tokenizer) {
+    Object.assign(this, { gl, tokenizer, config: meta.config, check: meta.check, system: meta.system, position: 0 });
+    const { dim, heads, kvHeads, hidden, ctx, vocab, layers } = this.config;
+    const head = dim / heads;
+    // Sizes in texels (four values each).
+    this.size = { dim: dim / 4, hidden: hidden / 4, head: head / 4, keys: dim / 4, values: (dim + kvHeads * head) / 4, row: (dim + 2 * kvHeads * head) / 4 };
+
+    gl.bindVertexArray(gl.createVertexArray());
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+    this.programs = {};
+    for (const [name, body] of Object.entries(FRAGMENT)) this.programs[name] = this.#program(HEAD + body);
+
+    // The embedding table is too tall for one texture, so several rows sit side by side.
+    const largest = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.perRow = Math.floor(Math.min(largest, 8192) / this.size.dim);
+    if (Math.ceil(vocab / this.perRow) > largest) throw new Error("This GPU's textures are too small for the model.");
+    this.w = {};
+    for (const [name, t] of Object.entries(meta.tensors)) {
+      let data = weights.subarray(t.offset, t.offset + t.rows * t.cols), width = t.cols / 4, height = t.rows;
+      if (name === "embed") {
+        width = this.perRow * this.size.dim;
+        height = Math.ceil(vocab / this.perRow);
+        const padded = new Uint16Array(width * height * 4);
+        padded.set(data);
+        data = padded;
+      }
+      this.w[name] = this.#texture(width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, data);
+    }
+
+    const target = (width, height) => {
+      const texture = this.#texture(width, height, gl.RGBA32F, gl.RGBA, gl.FLOAT, null);
+      const framebuffer = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("Float render target is not supported.");
+      return { texture, framebuffer, width, height };
+    };
+    const { size } = this;
+    this.t = {
+      x: target(size.dim, 1), y: target(size.dim, 1), mixed: target(size.dim, 1), normed: target(size.dim, 1),
+      hidden: target(size.hidden, 1), scores: target(ctx, heads), logits: target(LOGITS_WIDTH, vocab / LOGITS_WIDTH),
+      store: Array.from({ length: layers }, () => target(size.row, ctx)),
+    };
+    this.pixels = new Float32Array(vocab * 4);
+    this.scores = new Float32Array(vocab);
+  }
+
+  /** Starts a new conversation. */
+  reset() { this.position = 0; }
+
+  /** How many more tokens fit in the context. */
+  get room() { return this.config.ctx - this.position; }
+
+  /** Feeds one token. Returns the score of every possible next token when `read` is set. */
+  step(token, read = true) {
+    const { gl, t, w, size, perRow } = this;
+    const { dim, heads, kvHeads, layers, vocab, theta } = this.config;
+    const position = this.position, group = heads / kvHeads;
+    if (position >= this.config.ctx) throw new Error("The context is full.");
+
+    this.#run("embed", t.x, { tok: w.embed, token, perRow, width: size.dim });
+    for (let l = 0; l < layers; l++) {
+      const store = t.store[l], x = t.x.texture, y = t.y.texture;
+      this.#run("linear", store, { w: w[l + ".qkv"], x, add: x, n: size.dim, norm: 1, mode: 0 }, [0, position, size.row, 1]);
+      this.#run("scores", t.scores, { store: store.texture, position, half4: size.head / 2, group, keys: size.keys, theta, scale: 1 / Math.sqrt(dim / heads) }, [0, 0, position + 1, heads]);
+      this.#run("mix", t.mixed, { s: t.scores.texture, store: store.texture, head4: size.head, group, values: size.values, count: position + 1 });
+      this.#run("linear", t.y, { w: w[l + ".o"], x: t.mixed.texture, add: x, n: size.dim, norm: 0, mode: 1 });
+      this.#run("gated", t.hidden, { gate: w[l + ".gate"], up: w[l + ".up"], x: y, n: size.dim });
+      this.#run("linear", t.x, { w: w[l + ".down"], x: t.hidden.texture, add: y, n: size.hidden, norm: 0, mode: 1 });
+    }
+    this.position++;
+    if (!read) return null;
+    this.#run("norm", t.normed, { x: t.x.texture, g: w.final, n: size.dim });
+    this.#run("logits", t.logits, { tok: w.embed, x: t.normed.texture, perRow, width: size.dim, across: LOGITS_WIDTH });
+    gl.readPixels(0, 0, LOGITS_WIDTH, vocab / LOGITS_WIDTH, gl.RGBA, gl.FLOAT, this.pixels);
+    for (let i = 0; i < vocab; i++) this.scores[i] = this.pixels[i * 4];
+    return this.scores;
+  }
+
+  /**
+   * Checks the tokenizer and the shaders against values computed at export.
+   * Returns { tokenizer, difference, same, passed }: whether the sample encodings match,
+   * the largest error in the eight highest scores, whether the top token is the same,
+   * and whether all of that is within tolerance.
+   */
+  selfTest() {
+    const tokenizer = this.tokenizer.samples.every(s => String(this.tokenizer.encode(s.text)) === String(s.ids));
+    this.reset();
+    let scores;
+    this.check.ids.forEach((id, i) => { scores = this.step(id, i === this.check.ids.length - 1); });
+    this.reset();
+    const difference = Math.max(...this.check.top.map((id, i) => Math.abs(scores[id] - this.check.values[i])));
+    let best = 0;
+    for (let i = 1; i < scores.length; i++) if (scores[i] > scores[best]) best = i;
+    const same = best === this.check.top[0];
+    return { tokenizer, difference, same, passed: tokenizer && same && difference < 0.01 };
+  }
+
+  /**
+   * Tokens per second for generation: feeds `count` tokens, reading the scores back
+   * after each one as sampling does, and waits for the GPU to finish.
+   */
+  benchmark(count = 64) {
+    this.reset();
+    this.step(IM_START);
+    const start = performance.now();
+    for (let i = 0; i < count; i++) this.step(1000 + i);
+    const seconds = (performance.now() - start) / 1000;
+    this.reset();
+    return count / seconds;
+  }
+
+  #run(name, target, uniforms, viewport) {
+    const gl = this.gl, program = this.programs[name];
+    gl.useProgram(program.handle);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    const [x, y, width, height] = viewport || [0, 0, target.width, target.height];
+    gl.viewport(x, y, width, height);
+    let unit = 0;
+    for (const [key, value] of Object.entries(uniforms)) {
+      const at = program.uniforms[key];
+      if (!at) continue;
+      if (value instanceof WebGLTexture) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, value);
+        gl.uniform1i(at.location, unit++);
+      } else if (at.type === gl.FLOAT) gl.uniform1f(at.location, value);
+      else gl.uniform1i(at.location, value);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  #program(fragment) {
+    const gl = this.gl, handle = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(handle, shader);
+    }
+    gl.bindAttribLocation(handle, 0, "corner");
+    gl.linkProgram(handle);
+    if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(handle));
+    const uniforms = {};
+    for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS); i++) {
+      const info = gl.getActiveUniform(handle, i);
+      uniforms[info.name] = { location: gl.getUniformLocation(handle, info.name), type: info.type };
+    }
+    return { handle, uniforms };
+  }
+
+  #texture(width, height, internal, format, type, data) {
+    const gl = this.gl, texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, format, type, data);
+    for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, key, gl.NEAREST);
+    for (const key of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, key, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+}
+
+/** Byte-level BPE, the vocabulary the model was trained with. */
+export class Tokenizer {
+  constructor({ vocab, merges, samples }) {
+    this.vocab = vocab;
+    this.samples = samples;
+    this.ids = new Map(vocab.map((piece, id) => [piece, id]));
+    this.rank = new Map(merges.map((pair, i) => [pair, i]));
+    // Every byte has a printable stand-in character in the vocabulary.
+    const printable = b => (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
+    this.byteChar = [];
+    this.charByte = new Map();
+    for (let b = 0, extra = 0; b < 256; b++) {
+      const char = String.fromCharCode(printable(b) ? b : 256 + extra++);
+      this.byteChar[b] = char;
+      this.charByte.set(char, b);
+    }
+    this.cache = new Map();
+  }
+
+  encode(text) {
+    const out = [];
+    for (const chunk of text.split(/(\d)/)) {
+      for (const [word] of chunk.matchAll(/'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+/gu)) {
+        out.push(...this.#word(word));
+      }
+    }
+    return out;
+  }
+
+  /** The bytes a token stands for. */
+  bytes(id) {
+    return Uint8Array.from(this.vocab[id] ?? "", char => this.charByte.get(char) ?? 63);
+  }
+
+  #word(word) {
+    let ids = this.cache.get(word);
+    if (ids) return ids;
+    let parts = Array.from(new TextEncoder().encode(word), b => this.byteChar[b]);
+    while (parts.length > 1) {
+      let best = Infinity, at = -1;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const rank = this.rank.get(parts[i] + " " + parts[i + 1]);
+        if (rank !== undefined && rank < best) { best = rank; at = i; }
+      }
+      if (at < 0) break;
+      const a = parts[at], b = parts[at + 1], merged = [];
+      for (let i = 0; i < parts.length; i++) {
+        if (i < parts.length - 1 && parts[i] === a && parts[i + 1] === b) { merged.push(a + b); i++; }
+        else merged.push(parts[i]);
+      }
+      parts = merged;
+    }
+    ids = parts.map(piece => this.ids.get(piece) ?? 0);
+    this.cache.set(word, ids);
+    return ids;
+  }
+}
+
+/** A conversation: keeps the history and drops the oldest turns when the context fills. */
+export class Chat {
+  constructor(huci, { temperature = 0.3, maxTokens = 60 } = {}) {
+    Object.assign(this, { huci, temperature, maxTokens, turns: [] });
+  }
+
+  /** Feeds a user line and yields the reply token by token. */
+  async *say(text) {
+    const { huci } = this, encode = t => huci.tokenizer.encode(t);
+    text = text.replace(/[^\x20-\x7e]/g, "").slice(0, 80).trim() || "?";
+    const turn = (role, content) => [IM_START, ...encode(role + "\n" + content), IM_END, ...encode("\n")];
+    const open = [IM_START, ...encode("assistant\n")];
+    const fresh = [...turn("user", text), ...open];
+    let scores;
+    if (this.turns.length === 0 || huci.room < fresh.length + this.maxTokens + 2) {
+      // Start over with as much recent history as fits.
+      let ids;
+      do {
+        ids = [...turn("system", huci.system), ...this.turns.flatMap((t, i) => turn(i % 2 ? "assistant" : "user", t)), ...fresh];
+      } while (ids.length + this.maxTokens + 2 > huci.config.ctx && this.turns.splice(0, 2).length);
+      huci.reset();
+      scores = await this.#feed(ids);
+    } else {
+      scores = await this.#feed(fresh);
+    }
+    this.turns.push(text);
+    const decoder = new TextDecoder();
+    let answer = "", shown = performance.now();
+    for (let n = 0; n < this.maxTokens; n++) {
+      const token = this.#pick(scores);
+      if (token <= IM_END) break;
+      const piece = decoder.decode(huci.tokenizer.bytes(token), { stream: true });
+      answer += piece;
+      yield piece;
+      scores = huci.step(token);
+      if (performance.now() - shown > 12) { await new Promise(requestAnimationFrame); shown = performance.now(); }
+    }
+    for (const id of [IM_END, ...encode("\n")]) huci.step(id, false);
+    this.turns.push(answer.trim());
+  }
+
+  async #feed(ids) {
+    let scores;
+    for (let i = 0; i < ids.length; i++) {
+      scores = this.huci.step(ids[i], i === ids.length - 1);
+      if (i % 8 === 7) await new Promise(requestAnimationFrame);
+    }
+    return scores;
+  }
+
+  /** Samples from the softmax at this temperature, over the whole vocabulary (the
+   *  Gumbel-max trick, the same rule the VRChat shader uses). */
+  #pick(scores) {
+    let best = 0, top = -Infinity;
+    for (let id = 0; id < scores.length; id++) {
+      const noisy = scores[id] - this.temperature * Math.log(-Math.log(Math.random() || 1e-12));
+      if (noisy > top) { top = noisy; best = id; }
+    }
+    return best;
+  }
+}

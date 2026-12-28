@@ -1,0 +1,33 @@
+.venv/
+__pycache__/
+train/out/
+data/corpus.json
+*.log
+web/model/
+
+# Unity
+world/Library/
+world/Temp/
+world/Logs/
+world/UserSettings/
+world/ClientSimStorage/
+world/obj/
+world/*.csproj
+world/*.sln
+world/unity.ps1
+world/Shots/
+
+# VRChat SDK
+world/Packages/com.vrchat.*/
+world/Assets/UdonSharp*
+world/Assets/SerializedUdonPrograms*
+world/Assets/XR*
+
+# Made by "Huci > Build world"
+world/Assets/MangaWorld/Gen*
+world/Assets/MangaWorld/MangaWorld.unity*
+world/Assets/MangaWorld/Scripts/*.asset*
+world/Assets/MangaWorld/Editor/WorldChecks.cs*
+world/Assets/Huci/Generated*
+world/Assets/Huci/Huci.unity*
+world/Assets/Huci/Scripts/*.asset*
