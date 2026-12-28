@@ -183,12 +183,13 @@ try {
   huci = await loading;
   busy = true;
   const test = await huci.selfTest();
+  const chat = new Chat(huci);
+  await chat.ready();
   busy = false;
   window.huciCheck = test;
   window.huci = huci;
-  if (!test.passed) console.warn("The model does not match its reference.", test);
   world.show(huci);
-  const chat = new Chat(huci);
+  if (!test.passed) console.warn("The model does not match its reference.", test);
   say("Mrrp. I am awake.", 20);
   text.disabled = $("send").disabled = false;
 
