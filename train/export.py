@@ -103,7 +103,7 @@ def main():
     top = torch.topk(logits, 8)
     drift = float((logits - original).abs().max())
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.iterdir():
+    for old in out.glob("weights-*.bin"):  # parts of an earlier, larger export
         old.unlink()
     data = b"".join(blob)
     parts = []

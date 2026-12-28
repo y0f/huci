@@ -5,35 +5,28 @@ fragment shaders on each visitor's graphics card, with no server.
 
 ![Huci answers a question; the sheets on the line behind Huci show the cache of each layer](docs/huci.webp)
 
-## Why fragment shaders
-
-A VRChat world is a closed box. Every visitor's client downloads the world and runs it
-itself: its scripts in Udon, a sandboxed virtual machine, and its shaders on the graphics
-card. A world cannot bring native code, it has no compute shaders, and its only way out
-is loading a string, a picture or a video from a URL written into it in advance, one
-request every five seconds. Every way a language model normally runs is shut.
-
-What a world does have is materials, render textures and a script that may draw one into
-the other. That is enough:
-
-- the weights are textures;
-- a matrix product is a rectangle drawn into a float texture;
-- the model's memory of the conversation is a texture with a row for every token;
-- picking the next word is a shader too.
-
-So the cat thinks on the visitors' own graphics cards, inside the world, with nothing to
-host and nothing to pay for. It lives in the room: anyone can ask, and everyone reads the
-answer.
-
-The same passes run in WebGL2; [hu.ci](https://hu.ci) uses that as a preview.
+[Try it in a browser](https://hu.ci). In VRChat it is for PC.
 
 | | |
 |---|---|
 | Model | SmolLM2-135M-Instruct, fine-tuned: 30 layers, width 576, 9 query heads sharing 3 key/value heads |
 | Weights | float16 in textures, 269 MB; activations in float32 |
 | Passes per token | 183 in WebGL2, 185 in Unity (181 for a prompt token, whose scores are not needed) |
-| Against PyTorch | the eight highest logits within 0.0001 of a reference computed from the exported tensors (one 42-token prompt); that reference is within 0.016 of the original model, same top token |
+| Against PyTorch | the eight highest logits less than 0.0001 from a reference computed from the exported tensors (one 42-token prompt); that reference is within 0.016 of the original model, same top token |
 | Speed | about 100 tokens a second in Chrome on a desktop GPU, readback included (`huci.benchmark()`) |
+
+## Why fragment shaders
+
+A VRChat world is a closed box. Every visitor's client downloads the world and runs it
+itself: its scripts in Udon, a sandboxed virtual machine, and its shaders on the graphics
+card. A world cannot bring native code, it has no compute shaders, and its only way out
+is loading a string, a picture or a video from a URL written into it in advance, one
+request every five seconds.
+
+What a world does have is materials, render textures and a script that may draw one into
+the other. So the weights are textures, a matrix product is a rectangle drawn into a
+float texture, and the model runs on the visitors' own graphics cards with nothing to
+host. The same passes run in WebGL2, which the page uses as a preview.
 
 ## What happens when you ask
 
@@ -47,8 +40,6 @@ The same passes run in WebGL2; [hu.ci](https://hu.ci) uses that as a preview.
 4. The last passes score all 49,152 possible next tokens and pick one.
 5. The picked token goes back in at step 2, and its letters are inked into the balloon.
    The reply ends when the model picks the end token.
-
-The graphics card that draws the meadow also does the thinking.
 
 ## How the model is drawn
 
@@ -80,10 +71,10 @@ The graphics card that draws the meadow also does the thinking.
 - **One cat for the room.** Anyone can ask. The asker's client owns the exchange: its
   GPU picks the tokens, and the question, the answer and the token ids are synced to the
   others, whose clients feed the same tokens through their own copy of the model. So
-  every visitor's GPU holds the same conversation, and the next question can come from
-  anyone. After a reply the cat rests a few seconds.
+  every client follows the exchange, and the next question can come from anyone. After a
+  reply the cat rests a few seconds.
 - **The sheets** on the line each print a coarse sample of one layer's cache as halftone.
-  A sheet turns to its negative where the passes of the current frame have reached.
+  A sheet turns to its negative while its layer is computed.
 - **The balloons** are two shaders: an outline from a distance field, and lettering as
   quads that read their place and glyph from a small texture the script fills. They face
   the point between the viewer's eyes and hold their size in the eye from about one metre
@@ -100,7 +91,7 @@ cd world && vrc-get resolve           # the VRChat SDK
 ```
 
 Open the project in Unity and run **Huci > Build world**. It makes the weight textures,
-a material for every pass and the scene `Assets/Huci/Huci.unity`. Upload from
+a material for every pass and the scene `Assets/MangaWorld/MangaWorld.unity`. Upload from
 **VRChat SDK > Show Control Panel > Builder** as any world. PC only.
 
 ## In a browser
@@ -162,7 +153,7 @@ python train/export.py      # weights, tokenizer and reference values, into web/
 ## Another model, and how big the cat can be
 
 Nothing in the runtimes is tied to this model. The exporter reads every size from the
-model's config and the shaders take them as numbers, so any decoder of the same family
+model's config (the context is set to 512 tokens) and the shaders take them as numbers, so any decoder of the same family
 fits: RMS norms, rotary positions, SwiGLU, grouped-query attention, tied embeddings.
 
 ```sh
@@ -175,24 +166,22 @@ shaders:
 | | 135M (Huci) | 360M | 1.7B |
 |---|---|---|---|
 | Weights, float16 | 269 MB | 724 MB | 3.4 GB |
-| Largest error against its reference | 0.00005 | 0.00007 | 0.00004 |
+| Largest error against its reference | below 0.0001 | below 0.0001 | below 0.0001 |
 | Tokens a second in Chrome | about 100 | about 62 | about 26 |
 
 The 135M and 360M models were checked in WebGL2 and in Unity, the 1.7B model in WebGL2.
 
-The shaders are not what limits the cat. The largest matrix of the 1.7B model is a
-texture of 512 by 8,192 texels, well inside what a graphics card allows, and the cost
-grows slower than the weights. Two other things set the size:
+The shaders are not what limits the cat: the largest texture of the 1.7B model is 8,192
+by 3,072 texels, inside what a graphics card allows. Two other things set the size:
 
-- **The world file.** Weights do not compress, so a world is about as large as its
-  model: 234 MB with Huci. VRChat asks for public worlds under 200 MB, and uploads are
-  reported to fail above roughly 1.15 GB. That leaves room for a model of about half a
-  billion parameters at float16, and twice that at 8 bits.
+- **The world file.** Weights barely compress, so a world is about as large as its
+  model: 234 MB with Huci. VRChat asks for public worlds under 200 MB, and creators
+  report uploads failing above roughly 1.15 GB.
 - **Video memory.** The weights live on the card of every visitor, beside the world and
   the avatars.
 
-A larger model makes a slower cat that knows more. The character comes from the
-fine-tune: `python train/tune.py 4 <base>` starts from another base.
+The character comes from the fine-tune: `python train/tune.py 4 <base>` starts from
+another base.
 
 ## Limitations
 
@@ -200,8 +189,8 @@ fine-tune: `python train/tune.py 4 <base>` starts from another base.
 - English, printable ASCII, 80 characters a line, 60 tokens a reply. The context is 512
   tokens; the browser drops the oldest turns when it fills, the world starts over.
 - Its first word waits for the system line and the question, at 181 passes a token.
-- Every token reads all 269 MB of weights once. Weights of 8 bits with a scale per row
-  would halve that; in a trial they kept the top token on 37 of 42 prompts. Not built.
+- Every generated token reads all the weights once; weights of 8 bits would halve that
+  and the world file, and are not built.
 
 ## Credits
 
@@ -210,4 +199,4 @@ fine-tune: `python train/tune.py 4 <base>` starts from another base.
 - [Linux in a pixel shader](https://blog.pimaker.at/texts/rvc1/) by pimaker (2021) and
   SCRN's [translation transformer](https://github.com/SCRN-VRC/Language-Translation-with-Fragment-Shaders)
   (2022) showed how much a world's fragment shaders can compute.
-- Balloon lettering: Comic Neue.
+- Lettering: Comic Neue in the balloons, Zen Maru Gothic on the board.

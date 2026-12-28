@@ -121,7 +121,7 @@ public class HuciBrain : UdonSharpBehaviour
     // Lettering: a cell per letter, and the lines the text was broken into.
     Color[] saidCells, heardCells;
     int saidInked, heardInked;
-    bool evened;
+    bool evened, mine;
     float restUntil;
     int[] lineFrom = new int[16], lineTo = new int[16];
     float[] lineWidth = new float[16];
@@ -278,6 +278,7 @@ public class HuciBrain : UdonSharpBehaviour
         sharedTokens = new int[0];
         sharedTurn++;
         sharedBusy = true;
+        mine = true;
         seenTurn = sharedTurn;
         replayClosed = true;
         spoken = new int[0];
@@ -433,6 +434,7 @@ public class HuciBrain : UdonSharpBehaviour
         Close();
         EvenOut();
         restUntil = Time.time + cooldown;
+        mine = false;
         sharedBusy = false;
         Share();
         Show("Say something to Huci.");
@@ -675,10 +677,15 @@ public class HuciBrain : UdonSharpBehaviour
     public override void OnDeserialization()
     {
         if (!ready) return;
-        if (sharedTurn != seenTurn)
+        // Two players who ask in the same moment reach the same turn number; the one whose
+        // exchange is not the synced one has lost the race.
+        VRCPlayerApi me = Networking.LocalPlayer;
+        bool lost = mine && me != null && sharedAskerId != me.playerId;
+        if (sharedTurn != seenTurn || lost)
         {
             // Someone else asked. If this player was generating at the same moment, their
-            // exchange lost the race: drop it and go back to where it started.
+            // exchange is dropped and the context goes back to where it started.
+            mine = false;
             if (generating || tokenActive)
             {
                 generating = false;
@@ -706,6 +713,22 @@ public class HuciBrain : UdonSharpBehaviour
             PushText("\n");
             replayClosed = true;
         }
+    }
+
+    /// The asker left in the middle of a reply: whoever owns the cat now ends the exchange,
+    /// or nobody could ask again.
+    public override void OnPlayerLeft(VRCPlayerApi player)
+    {
+        if (player == null || player.playerId != sharedAskerId) return;
+        SendCustomEventDelayedSeconds(nameof(Release), 1); // after ownership has moved
+    }
+
+    public void Release()
+    {
+        if (!sharedBusy || mine || !Networking.IsOwner(gameObject)) return;
+        sharedBusy = false;
+        RequestSerialization();
+        OnDeserialization();
     }
 
     // ---- Tokenizer: byte-level BPE, the same vocabulary the model was trained with ----

@@ -29,5 +29,5 @@ world/Assets/MangaWorld/MangaWorld.unity*
 world/Assets/MangaWorld/Scripts/*.asset*
 world/Assets/MangaWorld/Editor/WorldChecks.cs*
 world/Assets/Huci/Generated*
-world/Assets/Huci/Huci.unity*
 world/Assets/Huci/Scripts/*.asset*
+world/.vscode/

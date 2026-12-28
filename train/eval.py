@@ -4,7 +4,7 @@
 
 Asks train/out/huci a fixed set of prompts, sampled the way the runtimes sample
 (temperature 0.3 over the whole vocabulary, fixed seed), and reports how many replies
-pass each check. The prompts are not in the training data as written.
+pass each check.
 """
 import re
 from pathlib import Path

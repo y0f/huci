@@ -1,4 +1,4 @@
-// A card of paper with a pen frame: the board Huci is typed to on.
+// A card of paper with a pen frame: the board visitors type on.
 Shader "Huci/Card"
 {
     Properties
