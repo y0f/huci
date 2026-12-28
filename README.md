@@ -105,6 +105,12 @@ python -m http.server --directory web 8000
 loop, with no dependencies. The weights are fetched from
 [Hugging Face](https://huggingface.co/y0f/huci/tree/main/shader) unless `web/model` exists.
 
+The page is the same meadow, to walk around in: WASD and drag, or two thumbs. The world is
+drawn in the WebGL context the model runs in ([`web/world.js`](web/world.js)), so the sheets
+read the model's own caches there too. While a reply is computed, the page spends as many
+layers a frame as the frame rate allows. `web/world.gz` holds the meshes; **Manga World >
+Export web preview** in Unity writes a new one to `world/docs`, a folder you make first.
+
 ## Verify
 
 - The reference is a plain PyTorch function over the exported tensors

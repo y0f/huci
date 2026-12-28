@@ -152,13 +152,14 @@ export class Huci {
   }
 
   constructor(gl, meta, weights, tokenizer) {
-    Object.assign(this, { gl, tokenizer, config: meta.config, check: meta.check, system: meta.system, position: 0 });
+    Object.assign(this, { gl, tokenizer, config: meta.config, check: meta.check, system: meta.system, position: 0, layer: -10 });
     const { dim, heads, kvHeads, hidden, ctx, vocab, layers } = this.config;
     const head = dim / heads;
     // Sizes in texels (four values each).
     this.size = { dim: dim / 4, hidden: hidden / 4, head: head / 4, keys: dim / 4, values: (dim + kvHeads * head) / 4, row: (dim + 2 * kvHeads * head) / 4 };
 
-    gl.bindVertexArray(gl.createVertexArray());
+    this.corners = gl.createVertexArray();
+    gl.bindVertexArray(this.corners);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
@@ -211,11 +212,24 @@ export class Huci {
 
   /** Feeds one token. Returns the score of every possible next token when `read` is set. */
   step(token, read = true) {
+    const walk = this.walk(token, read);
+    for (;;) {
+      const { done, value } = walk.next();
+      if (done) return value;
+    }
+  }
+
+  /**
+   * The same, one layer at a time, so that something else can be drawn in between, in this
+   * context too. `layer` is the layer that comes next, for whoever wants to show it.
+   */
+  *walk(token, read = true) {
     const { gl, t, w, size, perRow } = this;
     const { dim, heads, kvHeads, layers, vocab, theta } = this.config;
     const position = this.position, group = heads / kvHeads;
     if (position >= this.config.ctx) throw new Error("The context is full.");
 
+    this.#ready();
     this.#run("embed", t.x, { tok: w.embed, token, perRow, width: size.dim });
     for (let l = 0; l < layers; l++) {
       const store = t.store[l], x = t.x.texture, y = t.y.texture;
@@ -225,7 +239,11 @@ export class Huci {
       this.#run("linear", t.y, { w: w[l + ".o"], x: t.mixed.texture, add: x, n: size.dim, norm: 0, mode: 1 });
       this.#run("gated", t.hidden, { gate: w[l + ".gate"], up: w[l + ".up"], x: y, n: size.dim });
       this.#run("linear", t.x, { w: w[l + ".down"], x: t.hidden.texture, add: y, n: size.hidden, norm: 0, mode: 1 });
+      this.layer = l + 1;
+      yield;
+      this.#ready();
     }
+    this.layer = -10;
     this.position++;
     if (!read) return null;
     this.#run("norm", t.normed, { x: t.x.texture, g: w.final, n: size.dim });
@@ -266,6 +284,14 @@ export class Huci {
     const seconds = (performance.now() - start) / 1000;
     this.reset();
     return count / seconds;
+  }
+
+  /** Takes the context back from whatever else is drawn with it. */
+  #ready() {
+    const gl = this.gl;
+    gl.bindVertexArray(this.corners);
+    for (const state of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.BLEND, gl.CULL_FACE]) gl.disable(state);
+    gl.colorMask(true, true, true, true);
   }
 
   #run(name, target, uniforms, viewport) {
@@ -379,7 +405,7 @@ export class Tokenizer {
 /** A conversation: keeps the history and drops the oldest turns when the context fills. */
 export class Chat {
   constructor(huci, { temperature = 0.3, maxTokens = 60 } = {}) {
-    Object.assign(this, { huci, temperature, maxTokens, turns: [] });
+    Object.assign(this, { huci, temperature, maxTokens, turns: [], budget: 18, left: 0, frame: 0 });
   }
 
   /** Feeds a user line and yields the reply token by token. */
@@ -403,27 +429,42 @@ export class Chat {
     }
     this.turns.push(text);
     const decoder = new TextDecoder();
-    let answer = "", shown = performance.now();
+    let answer = "";
     for (let n = 0; n < this.maxTokens; n++) {
       const token = this.#pick(scores);
       if (token <= IM_END) break;
       const piece = decoder.decode(huci.tokenizer.bytes(token), { stream: true });
       answer += piece;
       yield piece;
-      scores = huci.step(token);
-      if (performance.now() - shown > 12) { await new Promise(requestAnimationFrame); shown = performance.now(); }
+      scores = await this.#step(token);
     }
-    for (const id of [IM_END, ...encode("\n")]) huci.step(id, false);
+    for (const id of [IM_END, ...encode("\n")]) await this.#step(id, false);
     this.turns.push(answer.trim());
   }
 
   async #feed(ids) {
     let scores;
     for (let i = 0; i < ids.length; i++) {
-      scores = this.huci.step(ids[i], i === ids.length - 1);
-      if (i % 8 === 7) await new Promise(requestAnimationFrame);
+      scores = await this.#step(ids[i], i === ids.length - 1);
     }
     return scores;
+  }
+
+  /** Feeds a token over as many frames as it takes: as many layers a frame as the frame rate allows. */
+  async #step(token, read = true) {
+    const walk = this.huci.walk(token, read);
+    for (;;) {
+      if (this.left <= 0) {
+        const now = await new Promise(requestAnimationFrame), took = now - this.frame;
+        this.frame = now;
+        // A long gap is a pause between two lines, not a slow frame.
+        if (took < 500) this.budget = Math.min(90, Math.max(10, took > 24 ? this.budget * 0.85 : this.budget + 1));
+        this.left = Math.floor(this.budget);
+      }
+      const { done, value } = walk.next();
+      if (done) return value;
+      this.left--;
+    }
   }
 
   /** Samples from the softmax at this temperature, over the whole vocabulary (the

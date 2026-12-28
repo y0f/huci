@@ -16,174 +16,198 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; overflow: hidden; background: var(--paper); }
   body { font: 700 16px/1.15 "Comic Neue", "Comic Sans MS", system-ui, sans-serif; color: var(--ink); text-transform: uppercase; letter-spacing: 0.02em; }
-  /* The picture is a page of 1920 by 1080 that covers the window; everything on it is placed in its pixels. */
-  #page { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: 0 0; background: var(--paper) center / cover no-repeat; outline: 6px solid var(--ink); }
-  #page svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-  .line { fill: var(--paper); stroke: var(--ink); stroke-width: 7; stroke-linejoin: round; }
+  /* A picture of the world until the world itself is there, and where it cannot be drawn. */
+  #stage { position: fixed; inset: 0; background: var(--paper) center / cover no-repeat; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.6s; touch-action: none; cursor: grab; outline: none; }
+  canvas.here { opacity: 1; }
+  canvas:active { cursor: grabbing; }
+  #balloons { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .line { fill: var(--paper); stroke: var(--ink); stroke-width: 5; stroke-linejoin: round; }
   .fill { fill: var(--paper); stroke: none; }
-  .words { position: absolute; text-align: center; text-wrap: balance; white-space: pre-wrap; overflow-wrap: anywhere; }
-  #said { font-size: 40px; max-width: 470px; }
-  #heard { font-size: 33px; max-width: 330px; }
+  .words { position: fixed; left: 0; top: 0; width: max-content; text-align: center; text-wrap: balance; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+  #said { font-size: clamp(19px, 2vw, 36px); max-width: min(12.5em, 100vw - 110px); }
+  #heard { font-size: clamp(17px, 1.6vw, 29px); max-width: min(10.5em, 100vw - 110px); }
   .words span { animation: ink 0.16s ease-out both; }
   @keyframes ink { from { opacity: 0; } }
-  .hidden { visibility: hidden; }
-  /* What is not part of the picture: the line to type on, and a note in the corner. */
-  form { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(560px, calc(100vw - 24px)); display: flex; gap: 8px; }
+  form { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(560px, calc(100vw - 24px)); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  #hint { padding: 5px 11px; background: var(--paper); border: 3px solid var(--ink); border-radius: 4px; font-size: 13px; transition: opacity 0.6s; pointer-events: none; opacity: 0; }
+  #hint.here { opacity: 1; }
+  .row { display: flex; gap: 8px; width: 100%; }
   input, button { font: inherit; text-transform: inherit; letter-spacing: inherit; color: var(--ink); background: var(--paper); border: 3px solid var(--ink); border-radius: 4px; height: 52px; }
   input { flex: 1; min-width: 0; padding: 0 14px; font-size: 18px; }
   input::placeholder { color: #777; }
   button { padding: 0 20px; font-size: 18px; background: var(--ink); color: var(--paper); cursor: pointer; }
   input:disabled, button:disabled { opacity: 0.55; cursor: default; }
-  input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-  #note { position: fixed; left: 12px; top: 12px; max-width: min(340px, calc(100vw - 24px)); padding: 9px 12px; background: var(--paper); border: 3px solid var(--ink); border-radius: 4px; font-size: 12px; line-height: 1.35; }
-  #note b { font-size: 20px; display: block; line-height: 1.1; }
-  #note a { color: inherit; }
-  canvas { display: none; }
+  input:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
   @media (prefers-reduced-motion: reduce) { .words span { animation: none; } }
 </style>
 </head>
 <body>
-<div id="page" role="img" aria-label="A black cat sits on a stone in a meadow by the sea, drawn like a manga page">
-  <svg viewBox="0 0 1920 1080" aria-hidden="true">
-    <defs>
-      <!-- The pen is not a ruler: the outline wanders a little. -->
-      <filter id="pen" x="-5%" y="-5%" width="110%" height="110%">
-        <feTurbulence type="fractalNoise" baseFrequency="0.012" numOctaves="2" seed="4"/>
-        <feDisplacementMap in="SourceGraphic" scale="7"/>
-      </filter>
-    </defs>
-    <g id="balloons" filter="url(#pen)"></g>
-  </svg>
-  <div id="heard" class="words hidden"></div>
-  <div id="said" class="words" role="log" aria-live="polite" aria-label="Huci's answer"></div>
-</div>
-<div id="note"><b>Huci</b><span id="status">A language model run entirely in fragment shaders, on your graphics card. Nothing you type leaves this page.</span> <a href="https://github.com/y0f/huci">How it works</a></div>
+<div id="stage"></div>
+<canvas id="gl" tabindex="0" aria-label="A meadow by the sea, drawn like a manga page. A black cat sits on a stone in front of two lines of printed sheets."></canvas>
+<svg id="balloons" aria-hidden="true"></svg>
+<div id="heard" class="words"></div>
+<div id="said" class="words" role="log" aria-live="polite" aria-label="Huci's answer"></div>
 <form id="form">
-  <input id="text" maxlength="80" autocomplete="off" placeholder="Say something to Huci" aria-label="Your message" disabled>
-  <button id="send" disabled>Say</button>
+  <div id="hint"></div>
+  <div class="row">
+    <input id="text" maxlength="80" autocomplete="off" placeholder="Say something to Huci" aria-label="Your message" disabled>
+    <button id="send" disabled>Say</button>
+  </div>
 </form>
-<canvas id="gl" width="1" height="1"></canvas>
 <script type="module">
 import { Huci, Chat } from "./huci.js";
+import * as world from "./world.js";
 
 const $ = id => document.getElementById(id);
-const page = $("page"), said = $("said"), heard = $("heard");
-const hour = new Date().getHours(), night = hour >= 20 || hour < 6;
-page.style.backgroundImage = `url(${night ? "stage-night" : "stage"}.webp)`;
+const canvas = $("gl"), said = $("said"), heard = $("heard"), text = $("text"), hint = $("hint");
+$("stage").style.backgroundImage = `url(${world.night ? "stage-night" : "stage"}.webp)`;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// The cat's head in the picture, and how much of the page the window shows.
-const HEAD = { x: 925, y: 470 };
-let seen = { left: 0, right: 1920, top: 0, bottom: 1080 };
+let walking = false; // the world is there, not only its picture
+let busy = false;
+let quiet = Infinity; // when the balloons go away
+
+/** The cat's head in the window: in the world, or in the picture that stands in for it. */
+function head() {
+  if (walking) return world.head();
+  const k = Math.max(innerWidth / 1920, innerHeight / 1080);
+  return { x: innerWidth / 2 + (925 - 960) * k, y: innerHeight / 2 + (480 - 540) * k, size: 75 * k, ahead: true };
+}
 
 /** An oval balloon around a block of words, with a tail that curves to `tip`. */
-function balloon(words, tip, bend) {
-  const w = words.offsetWidth, h = words.offsetHeight;
-  const cx = words.offsetLeft + w / 2, cy = words.offsetTop + h / 2;
-  const a = w * 0.6 + 44, b = h * 0.7 + 34, n = 2.4;
+function balloon(cx, cy, w, h, em, tip, bend, seed) {
+  const a = w * 0.6 + em, b = h * 0.7 + em * 0.8, n = 2.4;
   let oval = "";
   for (let i = 0; i < 72; i++) {
     const t = i / 72 * 2 * Math.PI, c = Math.cos(t), s = Math.sin(t);
-    oval += (i ? "L" : "M") + (cx + a * Math.sign(c) * Math.abs(c) ** (2 / n)).toFixed(1) + " " + (cy + b * Math.sign(s) * Math.abs(s) ** (2 / n)).toFixed(1);
+    const pen = 1 + 0.012 * Math.sin(3 * t + seed) + 0.009 * Math.sin(7 * t + seed * 2); // the pen is not a ruler
+    oval += (i ? "L" : "M") + (cx + a * pen * Math.sign(c) * Math.abs(c) ** (2 / n)).toFixed(1) + " " + (cy + b * pen * Math.sign(s) * Math.abs(s) ** (2 / n)).toFixed(1);
   }
   oval += "Z";
-  if (!tip) return `<path class="line" d="${oval}"/>`;
   // The tail starts inside the oval, so the oval's own fill hides its root.
-  const dx = tip.x - cx, dy = tip.y - cy, far = Math.hypot(dx, dy), ux = dx / far, uy = dy / far;
+  const dx = tip.x - cx, dy = tip.y - cy, far = Math.hypot(dx, dy) || 1, ux = dx / far, uy = dy / far;
   const reach = 0.78 / ((Math.abs(ux / a) ** n + Math.abs(uy / b) ** n) ** (1 / n));
-  const rx = cx + ux * reach, ry = cy + uy * reach, half = 30;
+  if (far < reach * 1.35) return `<path class="line" d="${oval}"/>`;
+  const rx = cx + ux * reach, ry = cy + uy * reach, half = em * 0.62;
   const mx = (rx + tip.x) / 2 - uy * bend, my = (ry + tip.y) / 2 + ux * bend;
   const tail = `M${rx - uy * half} ${ry + ux * half}Q${mx - uy * half * 0.4} ${my + ux * half * 0.4} ${tip.x} ${tip.y}Q${mx + uy * half * 0.4} ${my - ux * half * 0.4} ${rx + uy * half} ${ry - ux * half}Z`;
   return `<path class="line" d="${tail}"/><path class="line" d="${oval}"/><path class="fill" d="${tail}"/>`;
 }
 
-/** Places both blocks of words for the part of the page in view and draws their balloons. */
+/** Places both blocks of words and draws their balloons. Runs after every picture of the world. */
 function letter() {
-  const wide = seen.right - seen.left >= 1250;
-  said.style.maxWidth = Math.min(470, seen.right - seen.left - 150) + "px";
-  heard.style.maxWidth = Math.min(330, seen.right - seen.left - 150) + "px";
-  let parts = "";
-  if (said.textContent) {
-    // Up and to the right of the cat, growing away from it; over its head where there is no room beside.
-    const w = said.offsetWidth, h = said.offsetHeight;
-    said.style.left = (wide ? Math.min(1085, seen.right - w - 90) : HEAD.x - w / 2) + "px";
-    said.style.top = Math.max(seen.top + 70, (wide ? 395 : 345) - h) + "px";
-    parts += balloon(said, wide ? { x: 1000, y: 470 } : { x: HEAD.x + 20, y: 395 }, wide ? 34 : 10);
+  const gone = performance.now() > quiet, wide = innerWidth >= 760;
+  let parts = "", floor = innerHeight - 100; // the cat's balloon stays above the field and the visitor's line
+  for (const words of [said, heard]) words.style.visibility = gone || !words.textContent ? "hidden" : "visible";
+  if (!gone && heard.textContent) {
+    // The visitor's line comes out of the field it was typed in: beside it, or over it in a narrow window.
+    const w = heard.offsetWidth, h = heard.offsetHeight, em = parseFloat(getComputedStyle(heard).fontSize);
+    const field = text.getBoundingClientRect(), a = w * 0.6 + em, b = h * 0.7 + em * 0.8;
+    const beside = field.left > a * 2 + em * 2.5;
+    const cx = beside ? field.left - a - em * 1.5 : innerWidth / 2, cy = field.top - b - em * (beside ? 0.6 : 1.8);
+    const tip = beside ? { x: field.left + 6, y: field.top - 5 } : { x: cx - em * 0.5, y: field.top - 5 };
+    heard.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px)`;
+    parts += balloon(cx, cy, w, h, em, tip, em * 0.5, 2);
+    floor = cy - b - 10;
   }
-  if (heard.textContent && !heard.classList.contains("hidden")) {
-    // The visitor's line, low on the other side, its tail towards the reader.
-    const w = heard.offsetWidth, h = heard.offsetHeight;
-    heard.style.left = (wide ? Math.max(seen.left + 80, 690 - w - 60) : HEAD.x - w / 2) + "px";
-    heard.style.top = (wide ? 700 - h / 2 : 850 - h / 2) + "px";
-    const cx = heard.offsetLeft + w / 2, cy = heard.offsetTop + h / 2;
-    parts += balloon(heard, { x: cx - 16, y: cy + h * 0.7 + 34 + 95 }, -14);
+  if (!gone && said.textContent) {
+    // Beside the cat's head, on the side with more room; over it in a narrow window. It stays in the
+    // window when the cat does not, with its tail to where the cat is.
+    const at = head(), w = said.offsetWidth, h = said.offsetHeight, em = parseFloat(getComputedStyle(said).fontSize);
+    const a = w * 0.6 + em * 1.4, b = h * 0.7 + em * 1.2, right = at.x < innerWidth * 0.6 ? 1 : -1;
+    if (!at.ahead) { at.x = at.x < innerWidth / 2 ? -200 : innerWidth + 200; at.y = innerHeight / 2; at.size = 0; }
+    // Room for the tail at the edge the cat is behind.
+    const lost = at.x < 0 ? -1 : at.x > innerWidth ? 1 : 0, room = em * 2.2;
+    const cx = clamp(at.x + (wide ? right * (at.size * 1.5 + a) : 0), a + (lost < 0 ? room : 0), innerWidth - a - (lost > 0 ? room : 0));
+    const cy = clamp(at.y - (wide ? at.size * 0.7 + b * 0.55 : at.size * 1.9 + b + em), b, Math.max(b, floor - b));
+    const tip = lost ? { x: at.x, y: clamp(at.y, cy - b * 0.6, cy + b * 0.6) } : wide ? { x: at.x + right * at.size * 1.15, y: at.y } : { x: at.x, y: at.y - at.size * 1.5 };
+    tip.x = clamp(tip.x, 6, innerWidth - 6);
+    tip.y = clamp(tip.y, 6, innerHeight - 6);
+    said.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px)`;
+    parts += balloon(cx, cy, w, h, em, tip, right * em * 0.8, 5);
   }
   $("balloons").innerHTML = parts;
+  if (walking && world.moved()) hint.classList.remove("here");
 }
+addEventListener("resize", letter);
+document.fonts.ready.then(letter);
 
-function fit() {
-  // Wide windows are covered by the page. Narrow ones show a panel of it around Huci, a thousand
-  // of its pixels wide, on the paper of the window.
-  const cover = Math.max(innerWidth / 1920, innerHeight / 1080), panel = innerWidth / cover < 1000;
-  const k = panel ? innerWidth / 1000 : cover;
-  const focus = innerWidth / k < 1250 ? HEAD.x : 960;
-  const x = Math.min(0, Math.max(innerWidth - 1920 * k, innerWidth / 2 - focus * k));
-  const y = panel ? Math.max(96, (innerHeight - 1080 * k) / 2 - 40) : (innerHeight - 1080 * k) / 2;
-  page.style.transform = `translate(${x - innerWidth / 2}px, ${y - innerHeight / 2}px) scale(${k})`;
-  seen = { left: -x / k, right: (innerWidth - x) / k, top: panel ? -60 : -y / k, bottom: (innerHeight - y) / k };
-  letter();
-}
-addEventListener("resize", fit);
-document.fonts.ready.then(fit);
-
-function say(text) {
-  said.textContent = text;
+function say(line, seconds = Infinity) {
+  said.textContent = line;
+  quiet = performance.now() + seconds * 1000;
   letter();
 }
 
-fit();
+// Enter goes to the field and, from an empty one, back to walking; so does Escape.
+addEventListener("keydown", event => {
+  if (event.target === text) {
+    if (event.key === "Escape" || (event.key === "Enter" && !text.value.trim())) { event.preventDefault(); canvas.focus(); }
+  } else if (event.key === "Enter" && event.target !== $("send") && !text.disabled) {
+    event.preventDefault();
+    text.focus();
+  }
+});
+
 say("Waking up...");
+const entered = world.gl
+  ? world.enter({ frame: letter, poke: () => text.focus(), busy: () => busy }).then(() => {
+      walking = true;
+      canvas.classList.add("here");
+      hint.textContent = world.touch ? "Left thumb walks, right thumb looks" : "WASD to walk, drag to look, Enter to talk";
+      hint.classList.add("here");
+      if (document.activeElement === document.body) canvas.focus();
+    }).catch(error => console.error("The world could not be drawn, a picture stands in for it.", error))
+  : null;
+canvas.addEventListener("webglcontextlost", () => {
+  walking = false;
+  canvas.classList.remove("here");
+  text.disabled = $("send").disabled = true;
+  say("My graphics card stopped. Reload the page.");
+});
+
 try {
   // ?model=folder/ runs another export than the one in model/ or the hosted one.
-  const huci = await Huci.load($("gl"), new URLSearchParams(location.search).get("model") ?? undefined, (got, total) => say(`Waking up... ${Math.round(got / 1e6)} of ${Math.round(total / 1e6)} MB`));
+  const loading = Huci.load(canvas, new URLSearchParams(location.search).get("model") ?? undefined, (got, total) => say(`Waking up... ${Math.round(got / 1e6)} of ${Math.round(total / 1e6)} MB`));
+  loading.catch(() => {});
+  await entered;
+  const huci = await loading;
   const test = huci.selfTest();
   window.huciCheck = test;
   window.huci = huci;
+  if (!test.passed) console.warn("The model does not match its reference.", test);
+  world.show(huci);
   const chat = new Chat(huci);
-  const { layers, dim } = huci.config;
-  const facts = `${layers} layers, ${dim} wide, all in fragment shaders. ` +
-    (test.passed ? `Largest error against the reference: ${test.difference.toFixed(5)}.` : "Warning: does not match the reference.");
-  $("status").textContent = facts;
-  say("Mrrp. I am awake.");
-  $("text").disabled = $("send").disabled = false;
-  $("text").focus();
+  say("Mrrp. I am awake.", 20);
+  text.disabled = $("send").disabled = false;
 
   $("form").addEventListener("submit", async event => {
     event.preventDefault();
-    const text = $("text").value.trim();
-    if (!text) return;
-    $("text").value = "";
-    $("text").disabled = $("send").disabled = true;
-    heard.textContent = text;
-    heard.classList.remove("hidden");
-    said.textContent = "";
-    letter();
-    let start = 0, count = 0;
-    for await (const piece of chat.say(text)) {
-      const letters = document.createElement("span");
-      letters.textContent = piece;
-      said.append(letters);
+    const line = text.value.trim();
+    if (!line || busy) return;
+    busy = $("send").disabled = true;
+    text.value = "";
+    heard.textContent = line;
+    hint.classList.remove("here");
+    say("");
+    try {
+      for await (const piece of chat.say(line)) {
+        const letters = document.createElement("span");
+        letters.textContent = piece;
+        said.append(letters);
+        if (!walking) letter();
+      }
+      if (!said.textContent.trim()) said.textContent = "...";
+    } finally {
+      quiet = performance.now() + 25000;
+      busy = $("send").disabled = false;
       letter();
-      if (!count++) start = performance.now(); // from the first token of the reply
     }
-    if (!said.textContent.trim()) say("...");
-    $("status").textContent = `${((count - 1) / Math.max((performance.now() - start) / 1000, 0.001)).toFixed(0)} tokens a second. ${facts}`;
-    $("text").disabled = $("send").disabled = false;
-    $("text").focus();
   });
 } catch (error) {
   window.huciCheck = { error: String(error) };
-  say("I cannot wake up here.");
-  $("status").textContent = "The model needs WebGL2 with float textures and about 350 MB of video memory. " + error.message;
+  console.error(error);
+  say("I cannot wake up here. I need WebGL2 with float textures and about 350 MB of video memory.");
 }
 </script>
 </body>
