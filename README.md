@@ -5,7 +5,7 @@ fragment shaders on each visitor's graphics card, with no server.
 
 ![Huci answers a question; the sheets on the line behind Huci show the cache of each layer](docs/huci.webp)
 
-[Try it in a browser](https://hu.ci). In VRChat it is for PC.
+[Try it in a browser](https://hu.ci). In VRChat it runs on PC, in a headset or on a screen.
 
 | | |
 |---|---|
@@ -92,7 +92,8 @@ cd world && vrc-get resolve           # the VRChat SDK
 
 Open the project in Unity and run **Huci > Build world**. It makes the weight textures,
 a material for every pass and the scene `Assets/MangaWorld/MangaWorld.unity`. Upload from
-**VRChat SDK > Show Control Panel > Builder** as any world. PC only.
+**VRChat SDK > Show Control Panel > Builder** as any world. It is for PC, in a headset or
+on a screen; not standalone headsets.
 
 ## In a browser
 
