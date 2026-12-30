@@ -193,3 +193,9 @@ most 0.02 from the original model, with the same top token.
   [translation transformer](https://github.com/SCRN-VRC/Language-Translation-with-Fragment-Shaders)
   by SCRN, which showed how much the fragment shaders of a world can compute.
 - Lettering: Comic Neue and Zen Maru Gothic.
+
+## License
+
+[MPL-2.0](LICENSE), like [manga-world](https://github.com/y0f/manga-world). The fonts have their
+[own license](world/Assets/Huci/Fonts/LICENSE.txt), the SIL Open Font License. The base model is
+Apache 2.0.
