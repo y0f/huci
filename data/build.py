@@ -4,6 +4,7 @@
 
 Reads data/raw/*.jsonl and writes data/corpus.json with two lists, "train" and "val".
 A conversation is a list of strings that alternates user and character lines.
+Stops if a question from questions.json, which train/eval.py asks, is among the user lines.
 """
 import collections, glob, json, random, re, sys
 from pathlib import Path
@@ -23,6 +24,19 @@ def clean(text):
     for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2014", ", "), ("\u2013", "-"), ("\u2026", "...")):
         text = text.replace(a, b)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def plain(text):
+    """A line without case, spaces and punctuation, to compare lines by."""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def leaked(dialogues):
+    """The user lines of questions.json that are in these conversations too."""
+    questions = json.load(open(HERE / "questions.json", encoding="utf-8"))
+    asked = questions["name"] + questions["general"] + [t for c in questions["recall"] for t in c["turns"][0::2]]
+    known = {plain(t) for d in dialogues for t in d[0::2]}
+    return [t for t in asked if plain(t) in known]
 
 
 def load():
@@ -92,6 +106,9 @@ def main():
     varied = [[vary(t, rng) if i % 2 == 0 else t for i, t in enumerate(d)] for d in train]
     changed = sum(a != b for a, b in zip(train, varied))
     out = train + [b for a, b in zip(train, varied) if a != b]
+    leaks = leaked(out + val)
+    if leaks:
+        sys.exit("questions.json asks what the conversations contain, so train/eval.py would test memory: " + " | ".join(leaks))
     rng.shuffle(out)
     json.dump({"train": out, "val": val}, open(HERE / "corpus.json", "w"))
     print(f"{len(dialogues)} conversations kept; dropped: {dict(dropped) or 'none'}")

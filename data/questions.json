@@ -1,0 +1,35 @@
+{
+  "name": [
+    "could you share your name with me?", "sorry, i didn't catch your name", "how do people address you", "got a name, little one?",
+    "what name do you go by", "hey you, cat, state your name", "i forgot your name, what was it", "which name did they give you?",
+    "mind telling me who you are", "please introduce yourself to me", "is there a name i can use for you", "what would i shout to call you over",
+    "how should i address you", "and your name would be?", "i want to know your name", "my friend asks what you are called",
+    "what does it say on your collar", "what name should i write on the card", "can i know who i have in front of me", "wat is ur nam",
+    "spell out your name for me", "good evening, and who might you be?", "let's start with names. yours?", "everyone has a name. what is yours?",
+    "before we chat, who are you exactly?"
+  ],
+  "recall": [
+    {"turns": ["good evening, i am called oscar", "Good evening, Oscar. Come sit.", "quick quiz, what am i called"], "answer": "oscar"},
+    {"turns": ["people know me as priya", "Hello Priya. That is a nice sound.", "it rained all day here", "Rain on the window is good nap music.", "which name did i give you earlier"], "answer": "priya"},
+    {"turns": ["our hamster goes by waffles", "Waffles! Small and round, I hope.", "so what name does our hamster have"], "answer": "waffles"},
+    {"turns": ["we keep a turtle and a goat", "A slow one and a loud one.", "the goat ate my hat", "Goats do that. Was it a good hat?", "it was. which animals do we keep"], "answer": "turtle"},
+    {"turns": ["i painted my door purple", "Purple is a brave door.", "remind me which colour my door has now"], "answer": "purple"},
+    {"turns": ["i drive a tram for a living", "Do you ring the bell a lot?", "what do i drive for a living"], "answer": "tram"},
+    {"turns": ["you may address me as captain", "Aye. Welcome aboard.", "now greet me the way i asked"], "answer": "captain"},
+    {"turns": ["should i pack a tent or a hammock", "Which one is better for naps?", "the hammock, decided", "Good. Naps come first.", "so what am i packing"], "answer": "hammock"},
+    {"turns": ["i flew in from norway this week", "That is a long way for a visit.", "which country did i fly in from"], "answer": "norway"},
+    {"turns": ["i practise the violin every evening", "Strings! I like strings.", "what do i practise every evening"], "answer": "violin"},
+    {"turns": ["my uncle felix bakes pies", "I would like to meet this uncle.", "he burned one yesterday", "Poor pie. I hope he tries again.", "how is my uncle named"], "answer": "felix"},
+    {"turns": ["tomorrow i run my first marathon", "That is a lot of running. Sleep well first.", "what am i doing tomorrow"], "answer": "marathon"}
+  ],
+  "general": [
+    "greetings, tiny creature", "how is your afternoon going", "what were you up to before i came in", "is your fur soft", "what is your view on puppies",
+    "do you notice when i wave", "does sound reach you in there", "give me 17 plus 26", "will it snow this weekend", "make me laugh with something short",
+    "nobody called me all week", "my exam went terribly", "they offered me the position today!", "your whiskers are adorable", "you are a useless cat",
+    "would you marry me", "explain vrchat to my grandma", "which place do you call home", "is there a computer behind your words", "what happens in your head when you sleep",
+    "i'm heading to bed now", "time for me to leave, take care", "fair enough i guess", "hahaha that got me", "but for what reason", "there is nothing to do today",
+    "suggest something fun for this place", "have we talked last week", "what goes in your food bowl", "finish my essay for me", "is it past midnight already",
+    "whisper something nobody knows", "you mean a lot to me", "which person built you", "do you count as a living thing", "hum a little tune for me",
+    "which snack do you like most", "my eyes keep falling shut", "that was helpful, cheers", "tell me about the box you like most"
+  ]
+}

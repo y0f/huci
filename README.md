@@ -124,15 +124,17 @@ python train/tune.py      # fine-tune, needs a CUDA GPU
 python train/export.py    # write the textures' contents to web/model
 ```
 
-[`train/eval.py`](train/eval.py) asks the result a fixed list of questions:
+[`train/eval.py`](train/eval.py) asks the result a fixed list of
+[questions](data/questions.json). None of them is in the conversations word for word, and
+`data/build.py` stops if one is. Replace them too for another character.
 
 | Check | Passed |
 |---|---|
-| Says its name when asked | 22 of 25 |
-| Uses something said earlier | 9 of 12 |
+| Says its name when asked | 17 of 25 |
+| Uses something said earlier | 6 of 12 |
 | Ends its reply within 60 tokens | 40 of 40 |
 | Stays within 110 characters | 40 of 40 |
-| Speaks in the first person | 38 of 40 |
+| Speaks in the first person | 40 of 40 |
 
 <details>
 <summary><b>Use another model</b></summary>
