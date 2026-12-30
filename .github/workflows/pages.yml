@@ -1,23 +1,41 @@
-name: Page
+name: Test and publish
 
 on:
   push:
     branches: [main]
-    paths: [web/**, .github/workflows/pages.yml]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  data:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 data/build.py
+
+  shaders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --no-save playwright-core@1.56.1
+      - run: node test/shaders.mjs
+
+  deploy:
+    needs: [data, shaders]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

@@ -165,8 +165,11 @@ weights. For a 42-token prompt, the eight highest scores from the shaders are le
 away from it, in WebGL2 and in Unity. Rounding the weights to 16 bits moves the scores by at
 most 0.02 from the original model, with the same top token.
 
-- **Browser:** the page checks itself on load. See `window.huciCheck` in the console, and
-  `huci.benchmark()` for the speed.
+- **Browser:** the page checks itself on load, and Huci stays asleep if the top token
+  is wrong. See `window.huciCheck` in the console, and `huci.benchmark()` for the speed.
+- **Without a graphics card:** `npm install --no-save playwright-core`, then
+  `node test/shaders.mjs`. It runs the model in Chrome on the processor, and on GitHub before
+  every publish. The tolerance is 0.01.
 - **Unity:** `Unity -batchmode -quit -projectPath world -executeMethod HuciBuilder.BuildWorldAndTest -logFile -`
   prints `HUCI SELFTEST`, `HUCI TOKENIZER` and `HUCI CHAT`.
 

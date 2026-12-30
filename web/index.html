@@ -183,13 +183,15 @@ try {
   huci = await loading;
   busy = true;
   const test = await huci.selfTest();
+  // Wrong tokens or another top token mean nonsense for answers. A small difference in the scores does not.
+  if (!test.tokenizer || !test.same) throw Object.assign(new Error("The model does not match its reference."), { test });
   const chat = new Chat(huci);
   await chat.ready();
   busy = false;
   window.huciCheck = test;
   window.huci = huci;
   world.show(huci);
-  if (!test.passed) console.warn("The model does not match its reference.", test);
+  if (!test.passed) console.warn("The scores are further from the reference than they should be.", test);
   say("Mrrp. I am awake.", 20);
   text.disabled = $("send").disabled = false;
 
@@ -217,9 +219,12 @@ try {
     }
   });
 } catch (error) {
-  window.huciCheck = { error: String(error) };
+  busy = false;
+  window.huciCheck = { ...error.test, error: String(error) };
   console.error(error);
-  say("I cannot wake up here. I need WebGL2 with float textures and about 350 MB of video memory.");
+  say(error.test
+    ? "I cannot think straight on this graphics card. Another browser or device may work."
+    : "I cannot wake up here. I need WebGL2 with float textures and about 350 MB of video memory.");
 }
 </script>
 </body>
